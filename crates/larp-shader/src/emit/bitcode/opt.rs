@@ -459,6 +459,30 @@ pub(super) fn effect(f: &Func) -> Effect {
     }
 }
 
+#[test]
+fn radeon_shadow_branch_keeps_target_parity_and_non_negations() {
+    let mut m = Module::default();
+    let entry = m.new_block();
+    let yes = m.new_block();
+    let no = m.new_block();
+    let bit = m.int(1);
+    let test = m.phi(entry, bit);
+    let one = m.bool(true);
+    let zero = m.bool(false);
+    let neg = m.bin(entry, Bin::Xor, test, one);
+    let reverse = m.bin(entry, Bin::Xor, one, test);
+    let twice = m.bin(entry, Bin::Xor, neg, one);
+    let unchanged = m.bin(entry, Bin::Xor, test, zero);
+    for (cond, expected, a, b) in [
+        (neg, test, no, yes), (reverse, test, no, yes),
+        (twice, test, yes, no), (unchanged, unchanged, yes, no),
+    ] {
+        m.blocks[entry].term = Some(Term::CondBr(cond, yes, no));
+        m.fold_negated_branches();
+        assert!(matches!(m.blocks[entry].term, Some(Term::CondBr(t, x, y)) if (t, x, y) == (expected, a, b)));
+    }
+}
+
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
@@ -476,8 +500,36 @@ impl Module {
                 }
             }
         }
+        if passes & FOLD != 0 && crate::emit::lower::host_is_amd() {
+            self.fold_negated_branches();
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
+        }
+    }
+
+    /// On Radeon the shadow classifier can lose direct sunlight when the
+    /// driver's input branches on xor i1 %test, true. Canonicalize once
+    /// after folding, before dropping unused instructions (larp-amd
+    /// 5414ec2, via vodka #1158). Preserve any other uses of the xor.
+    fn fold_negated_branches(&mut self) {
+        for b in 0..self.blocks.len() {
+            let Some(Term::CondBr(mut test, mut yes, mut no)) = self.blocks[b].term else {
+                continue;
+            };
+            if yes == no { continue; }
+            while let V::Inst(i) = test {
+                let Op::Bin(Bin::Xor, a, b) = self.insts[i as usize].op else { break };
+                test = if self.int_k(b) == Some((1, 1)) {
+                    a
+                } else if self.int_k(a) == Some((1, 1)) {
+                    b
+                } else {
+                    break;
+                };
+                std::mem::swap(&mut yes, &mut no);
+            }
+            self.blocks[b].term = Some(Term::CondBr(test, yes, no));
         }
     }
 

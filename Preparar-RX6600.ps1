@@ -49,4 +49,5 @@ New-Item -ItemType Directory -Force -Path $data | Out-Null
 if (-not (Test-Path -LiteralPath (Join-Path $data 'settings.ini'))) {
     Copy-Item -LiteralPath (Join-Path $profile 'settings.example.ini') -Destination (Join-Path $data 'settings.ini')
 }
-Write-Host "Listo en $out. Ejecuta configure.cmd una vez y despues Jugar.cmd."
+& (Join-Path $root 'windows\launcher\build.ps1') -OutDir $out
+Write-Host "Listo en $out. Abri FernetLarp.exe y elegi Configurar."

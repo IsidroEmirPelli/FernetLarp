@@ -90,7 +90,10 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         }
     }
     let mut order: Vec<usize> = (0..elements.len()).collect();
-    order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), elements[i].col));
+    // The DXIL validator compares packed elements in declaration order
+    // within a register. Sorting ties by column swaps a later float3
+    // with an earlier scalar in .w and invalidates ISG1 and OSG1.
+    order.sort_by_key(|&i| elements[i].row.unwrap_or(u32::MAX));
     for i in order {
         let (e, offset) = (&elements[i], offsets[i]);
         let used = e.usage << e.col;
@@ -113,6 +116,22 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         out.push(0);
     }
     out
+}
+
+#[test]
+fn packed_signatures_keep_declaration_order_within_a_register() {
+    let element = |index, row, col, cols| SigElement {
+        name: "TEXCOORD".into(), index, kind: 0, comp: 9, interp: 0,
+        row: Some(row), col, cols, usage: (1 << cols) - 1, half: false,
+    };
+    let elements = [element(16, 10, 3, 1), element(2, 1, 0, 4), element(13, 10, 0, 3)];
+    for input in [true, false] {
+        let data = signature(&elements, input);
+        let rows: Vec<_> = data[8..].chunks_exact(32).take(3)
+            .map(|r| (u32::from_le_bytes(r[8..12].try_into().unwrap()), r[24]))
+            .collect();
+        assert_eq!(rows, [(2, 15), (16, 8), (13, 7)]);
+    }
 }
 
 /// The most a mesh shader's outputs may take, in bytes (D3D12).

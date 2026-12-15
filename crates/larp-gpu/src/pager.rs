@@ -129,6 +129,20 @@ static TITLE: OnceLock<Title> = OnceLock::new();
 /// The pool budget the launch asked for, in bytes; 0 for the title's own
 /// ([`install`], [`lower_budget`]).
 static ASKED: AtomicU64 = AtomicU64::new(0);
+mod headroom;
+static BASE_LIMIT: AtomicU64 = AtomicU64::new(0);
+static EXTRA: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn sample_headroom(free: Option<u64>) {
+    let base = BASE_LIMIT.load(Relaxed);
+    if base == 0 { return; }
+    static POLICY: OnceLock<Mutex<headroom::Policy>> = OnceLock::new();
+    let mut policy = POLICY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let extra = policy.sample(free);
+    if EXTRA.swap(extra, Relaxed) != extra {
+        tracing::info!(target: "ram_trim", extra_mib = extra >> 20, free, "streaming headroom changed");
+    }
+}
 /// Whether a storage read the layer serves, not finished, writes `[at, at +
 /// len)` (`larp_hle` dstorage `destination_in_flight`).
 static IN_FLIGHT: OnceLock<fn(usize, usize) -> bool> = OnceLock::new();
@@ -260,14 +274,23 @@ fn lower_budget() {
             at.write_volatile(c[1]);
         }
     }
+    // Keep category targets unchanged. Advertise the hard ceiling once at
+    // init, then control only admission, never mutate a live title budget.
+    let adaptive = asked == 2304 << 20 && larp_core::switch::on("LARP_STREAM_HEADROOM");
+    let hard = if adaptive { headroom::ceiling(asked, own) } else { asked };
+    EXTRA.store(0, Relaxed);
+    BASE_LIMIT.store(if adaptive { asked } else { 0 }, Relaxed);
     // SAFETY: the title's pool budget, as above.
-    unsafe { (t.budget as *mut u64).write_volatile(asked) };
+    unsafe { (t.budget as *mut u64).write_volatile(hard) };
+    if adaptive {
+        tracing::info!(target: "ram_trim", base_mib = asked >> 20, max_mib = hard >> 20, "adaptive streaming enabled");
+    }
     BUDGET_FROM.store(from, Relaxed);
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
         own >> 20,
-        asked >> 20,
+        hard >> 20,
         source,
         mb(0),
         mb(1)
@@ -701,7 +724,7 @@ impl State {
     /// `n` slots (1 to 16) in a small page of the class, from an existing
     /// page if one has them; a new page adds 64 KiB to the title's count,
     /// unless it stands at the budget.
-    fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Option<usize> {
+    fn slots(&mut self, t: &Locked, n: u32, gpu: bool, limit: u64) -> Option<usize> {
         if n <= 15 {
             let found = (n as usize..=16)
                 .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
@@ -715,7 +738,7 @@ impl State {
             }
         }
         let asked = u64::from(n) * SLOT as u64;
-        if t.used() == t.budget() {
+        if t.used() >= limit {
             refuse(REFUSED_BUDGET, asked);
             return None;
         }
@@ -838,7 +861,9 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         }
     }
     let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
-    if t.used().wrapping_add(total) > t.budget() {
+    let base = BASE_LIMIT.load(Relaxed);
+    let limit = if base == 0 { t.budget() } else { t.budget().min(base + EXTRA.load(Relaxed)) };
+    if total > limit.saturating_sub(t.used()) {
         t.starve();
         refuse(REFUSED_BUDGET, total);
         return false;
@@ -853,7 +878,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         let s = size(i);
         let gpu = i >= virtuals;
         let at = if s < BIG {
-            st.slots(&t, slots_for(s), gpu)
+            st.slots(&t, slots_for(s), gpu, if base == 0 { limit } else { limit.saturating_sub(blocks) })
         } else {
             st.block(round64k(s), if gpu { Kind::Gpu } else { Kind::Cpu })
         };
@@ -1203,6 +1228,8 @@ pub(crate) fn line(frames: f64) {
     };
     if let Some((r, since)) = said {
         let (used, budget) = title_use();
+        let base = BASE_LIMIT.load(Relaxed);
+        let budget = if base == 0 { budget } else { budget.min(base + EXTRA.load(Relaxed)) };
         let from = budget_from(BUDGET_FROM.load(Relaxed));
         tracing::info!("{}", refusals_line(r, since, used, budget, from));
     }

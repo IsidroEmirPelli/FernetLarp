@@ -1,0 +1,62 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="FernetLarp" Width="1120" Height="690" WindowStyle="None" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" Background="#0B0D16" Foreground="White" TextOptions.TextFormattingMode="Ideal">
+<Window.Resources>
+<Style TargetType="Button">
+<Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="16,10"/><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#EEEEF5"/><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+<Border x:Name="tile" Background="{TemplateBinding Background}" BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/></Border>
+<ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tile" Property="Opacity" Value=".78"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="tile" Property="Opacity" Value=".55"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter><Setter Property="BorderThickness" Value="0"/>
+</Style>
+<Style TargetType="TextBlock" x:Key="small"><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#AFB1C4"/></Style>
+<Style x:Key="slot" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Width" Value="416"/><Setter Property="Height" Value="77"/><Setter Property="Margin" Value="0,0,0,10"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#434254"/><Setter Property="Background" Value="#E71D1D2C"/></Style>
+</Window.Resources>
+<Viewbox><Grid Width="1120" Height="690" ClipToBounds="True">
+<Grid Height="600" VerticalAlignment="Top">
+<Image Name="Art" Stretch="UniformToFill" HorizontalAlignment="Stretch"/>
+<Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#D5090A16"/><GradientStop Color="#8A0D0C1B" Offset=".29"/><GradientStop Color="#000C0B17" Offset=".64"/></LinearGradientBrush></Rectangle.Fill></Rectangle>
+<Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#B3050613"/><GradientStop Color="#00050712" Offset=".22"/><GradientStop Color="#00050712" Offset=".75"/><GradientStop Color="#0B0D16" Offset="1"/></LinearGradientBrush></Rectangle.Fill></Rectangle>
+</Grid>
+<Grid Name="Top" Height="84" VerticalAlignment="Top" Background="Transparent">
+<StackPanel Orientation="Horizontal" Margin="46,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+<Path Fill="#FF947C" Data="M0 23 L12 0 H21 L9 23 Z M13 23 L25 0 H34 L22 23Z M26 23 L34 8 H43 L35 23Z"/>
+<TextBlock Margin="10,0,0,0" FontWeight="Black" FontSize="21">FERNET<Run Foreground="#FF947C">LARP</Run></TextBlock>
+<Border Width="1" Height="22" Background="#52FFFFFF" Margin="32,0,28,0"/>
+<Button Name="Home" Content="Inicio" Foreground="#FFAA93"/><Button Name="Settings" Content="Ajustes"/><Button Name="Logs" Content="Registros"/>
+</StackPanel>
+<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,18,0">
+<Button Name="Min" FontFamily="Segoe MDL2 Assets" Content="&#xE921;" ToolTip="Minimizar"/><Button Name="Close" FontFamily="Segoe MDL2 Assets" Content="&#xE8BB;" ToolTip="Cerrar launcher"/>
+</StackPanel></Grid>
+<StackPanel Name="Hero" Margin="54,158,0,0" HorizontalAlignment="Left" VerticalAlignment="Top">
+<StackPanel Orientation="Horizontal" Margin="2,0,0,15"><Rectangle Width="31" Height="2" Fill="#FF9A87" Margin="0,0,12,0"/><TextBlock FontSize="13" Foreground="#FFB8A4" FontWeight="Bold" Text="K E Y   L E N T O    /    P C"/></StackPanel>
+<TextBlock FontFamily="Arial Black" FontSize="73" LineHeight="75" LineStackingStrategy="BlockLineHeight" Text="FERNET"/>
+<TextBlock FontFamily="Arial Black" FontSize="73" LineHeight="75" LineStackingStrategy="BlockLineHeight" Text="LARP" Foreground="#FF967E"/>
+<StackPanel Orientation="Horizontal" Margin="3,20,0,22"><TextBlock Name="Choice" FontSize="17" FontWeight="Bold"/><TextBlock Name="Version" Foreground="#D5D2E1" FontSize="16" Margin="12,1,0,0"/></StackPanel>
+<StackPanel Orientation="Horizontal" Height="58" Margin="2,0,0,0">
+<Button Name="Play" Width="226" Foreground="#18101D"><Button.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFB384"/><GradientStop Color="#FF828D" Offset="1"/></LinearGradientBrush></Button.Background>
+<StackPanel Orientation="Horizontal"><TextBlock Name="Glyph" FontSize="18" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,13,0"/><TextBlock Name="Action" FontSize="18" FontWeight="Bold"/></StackPanel></Button>
+<Button Name="Switch" Width="60" Margin="10,0,0,0" Background="#C42A293D" BorderThickness="1" BorderBrush="#55FFFFFF" FontFamily="Segoe MDL2 Assets" FontSize="22" Content="&#xE9E9;" ToolTip="Ajustes"/>
+</StackPanel>
+<TextBlock Name="Details" Margin="4,16,0,0" Foreground="#DDD9E9" FontSize="14"/>
+</StackPanel>
+<StackPanel Name="Panel" Margin="54,115,0,0" VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="Collapsed">
+<TextBlock FontSize="36" FontWeight="Bold" Name="Heading"/>
+<TextBlock Margin="0,5,0,22" FontSize="15" Name="Sub" Foreground="#DFDFEB"/>
+<Button Name="P0" Style="{StaticResource slot}"/><Button Name="P1" Style="{StaticResource slot}"/><Button Name="P2" Style="{StaticResource slot}"/>
+<Button Name="Back" Content="←   Volver al inicio" HorizontalAlignment="Left" Padding="1,10"/>
+</StackPanel>
+<Border Name="Editor" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="42,86,0,0" Background="#F50F1020" BorderBrush="#555064" BorderThickness="1" CornerRadius="14" Width="682" Height="485" Padding="25,16">
+<StackPanel>
+<Grid><TextBlock FontWeight="Bold" FontSize="27" Text="Ajustes de Key Lento"/><Button Name="Choose" HorizontalAlignment="Right" Foreground="#FFAC99" Content="Carpeta del juego  ↗"/></Grid>
+<TextBlock Foreground="#C4C4D6" Text="Se aplican en el próximo inicio. La protección se mantiene en 500 MiB." Margin="0,2,0,13"/>
+<UniformGrid Columns="2" Rows="4" Name="Fields" Height="292"/>
+<TextBlock Name="Hint" FontSize="13" TextWrapping="Wrap" Height="38" Foreground="#F3C0B2" Margin="0,4,0,0"/>
+<Grid><Button Name="Reset" Content="Restablecer" HorizontalAlignment="Left"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button Name="Cancel" Content="Cancelar" Margin="0,0,10,0"/><Button Name="Save" Content="Guardar ajustes" Background="#FF9C89" Foreground="#151021"/></StackPanel></Grid>
+</StackPanel></Border>
+<Border VerticalAlignment="Bottom" Height="102" Background="#0B0D16" BorderThickness="0,1,0,0" BorderBrush="#282A39">
+<Grid Margin="54,0,52,0">
+<Grid.ColumnDefinitions><ColumnDefinition Width="310"/><ColumnDefinition Width="245"/><ColumnDefinition Width="235"/><ColumnDefinition/></Grid.ColumnDefinitions>
+<StackPanel VerticalAlignment="Center"><TextBlock Style="{StaticResource small}" Text="ESTADO DEL JUEGO"/><StackPanel Orientation="Horizontal" Margin="0,7,0,0"><Ellipse Name="Dot" Width="9" Height="9" Margin="0,1,10,0"/><TextBlock Name="State" FontSize="16" FontWeight="SemiBold"/></StackPanel></StackPanel>
+<StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Style="{StaticResource small}" Text="RAM DISPONIBLE"/><StackPanel Orientation="Horizontal" Margin="0,7,0,0"><TextBlock Name="Ram" FontSize="16" FontWeight="SemiBold"/><Grid Width="86" Height="5" Margin="12,1,0,0"><Border Background="#353649" CornerRadius="2"/><Border Name="Bar" HorizontalAlignment="Left" Background="#77DECD" CornerRadius="2"/></Grid></StackPanel></StackPanel>
+<StackPanel Grid.Column="2" VerticalAlignment="Center"><TextBlock Style="{StaticResource small}" Text="PROTECCIÓN DE RAM"/><TextBlock FontSize="16" FontWeight="SemiBold" Margin="0,7,0,0" Text="500 MiB"/></StackPanel>
+<Button Grid.Column="3" VerticalAlignment="Center" Name="Folder" HorizontalAlignment="Right" Background="#1C1E2B" ToolTip="Abrir carpeta del perfil"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE838;" Margin="0,3,10,0"/> <TextBlock Text="Abrir carpeta"/></StackPanel></Button>
+</Grid></Border></Grid></Viewbox></Window>

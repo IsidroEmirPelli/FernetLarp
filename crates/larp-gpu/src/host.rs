@@ -1280,6 +1280,7 @@ fn sweep() {
         return;
     }
     crate::pipeline::save_lists_soon();
+    update_ram_pressure();
     crate::shadow::let_go_idle();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
@@ -4373,6 +4374,83 @@ impl<T> Spare<T> {
     }
 }
 
+// Sample once per sweep, never from a draw or while holding a pool lock.
+static LOW_RAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn low_ram() -> bool {
+    LOW_RAM.load(Ordering::Relaxed)
+}
+
+fn pressure_state(was_low: bool, free: Option<u64>) -> bool {
+    free.is_some_and(|bytes| bytes < if was_low { 2304 << 20 } else { 1536 << 20 })
+}
+
+impl<T> Spare<T> {
+    // Only spares, never chunks still attached to a list. Keep GPU-resident
+    // chunks and the newest CPU chunks, which are most likely to be reused.
+    fn drain_excess(&mut self, limit: u64, host: impl Fn(&T) -> bool) -> Vec<(T, u64)> {
+        let mut bytes: u64 = self.kept.iter().filter(|(v, _)| host(v)).map(|(_, n)| *n).sum();
+        let mut released = Vec::new();
+        while bytes > limit {
+            let Some(at) = self.kept.iter().position(|(v, _)| host(v)) else { break };
+            let item = self.kept.remove(at);
+            self.bytes -= item.1;
+            bytes -= item.1;
+            released.push(item);
+        }
+        released
+    }
+}
+
+fn update_ram_pressure() {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("LARP_RAM_TRIM").is_some_and(|v| v == "1")) {
+        return;
+    }
+    let free = available_physical_ram();
+    crate::pager::sample_headroom(free);
+    let low = pressure_state(low_ram(), free);
+    if LOW_RAM.swap(low, Ordering::Relaxed) != low {
+        tracing::info!(target: "ram_trim", low, free, "RAM pressure changed");
+    }
+    if !low {
+        return;
+    }
+    let released = {
+        let Ok(mut spare) = SPARE.try_lock() else { return };
+        spare.drain_excess(48 << 20, |chunk| !chunk.card)
+    };
+    if !released.is_empty() {
+        let count = released.len() as u64;
+        let bytes: u64 = released.iter().map(|(_, n)| *n).sum();
+        ALIVE[1].fetch_sub(count, Ordering::Relaxed);
+        ALIVE[2].fetch_sub(bytes, Ordering::Relaxed);
+        ALIVE[3].fetch_sub(count, Ordering::Relaxed);
+        ALIVE[4].fetch_sub(bytes, Ordering::Relaxed);
+        drop(released);
+        tracing::info!(target: "ram_trim", count, bytes, "released spare host scratch");
+    }
+}
+
+#[test]
+fn ram_trim_limits_only_host_spares() {
+    let mut pool = Spare::new();
+    for (v, n) in [(1, 8), (2, 12), (3, 8)] {
+        assert!(pool.give(v, n, 32).is_none());
+    }
+    assert_eq!(pool.drain_excess(8, |v| *v != 2), vec![(1, 8)]);
+    assert_eq!(pool.bytes, 20);
+    assert!(pool.drain_excess(8, |v| *v != 2).is_empty());
+    assert_eq!(pool.take(8), Some(3));
+    assert_eq!(pool.take(12), Some(2));
+    assert_eq!(pool.bytes, 0);
+    assert!(!pressure_state(false, Some(1800 << 20)));
+    assert!(pressure_state(false, Some(1535 << 20)));
+    assert!(pressure_state(true, Some(1800 << 20)));
+    assert!(!pressure_state(true, Some(2304 << 20)));
+    assert!(!pressure_state(true, None));
+}
+
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 
@@ -5091,6 +5169,13 @@ pub(crate) type FastHash = std::hash::BuildHasherDefault<crate::descriptor::stag
 pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, FastHash>;
 pub(crate) type FastSet<K> = std::collections::HashSet<K, FastHash>;
 
+// Avoid repeated reallocations on busy lists. Only tighten the bound
+// for large containers that used less than a quarter of their capacity.
+fn discard_capacity<T>(capacity: usize, len: usize) -> bool {
+    let bytes = capacity.saturating_mul(std::mem::size_of::<T>());
+    bytes > KEEP_BYTES || (bytes > 64 << 10 && len < capacity / 4 && low_ram())
+}
+
 /// Emptied for the next use, with its capacity kept up to [`KEEP_BYTES`].
 /// The elements are dropped in the same order either way.
 pub(crate) trait Reuse {
@@ -5099,7 +5184,7 @@ pub(crate) trait Reuse {
 
 impl<T> Reuse for Vec<T> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<T>()) > KEEP_BYTES {
+        if discard_capacity::<T>(self.capacity(), self.len()) {
             *self = Vec::new();
         } else {
             self.clear();
@@ -5109,7 +5194,7 @@ impl<T> Reuse for Vec<T> {
 
 impl<K, V, S: Default> Reuse for std::collections::HashMap<K, V, S> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<(K, V)>()) > KEEP_BYTES {
+        if discard_capacity::<(K, V)>(self.capacity(), self.len()) {
             *self = Self::default();
         } else {
             self.clear();
@@ -5119,7 +5204,7 @@ impl<K, V, S: Default> Reuse for std::collections::HashMap<K, V, S> {
 
 impl<K, S: Default> Reuse for std::collections::HashSet<K, S> {
     fn reuse(&mut self) {
-        if self.capacity().saturating_mul(std::mem::size_of::<K>()) > KEEP_BYTES {
+        if discard_capacity::<K>(self.capacity(), self.len()) {
             *self = Self::default();
         } else {
             self.clear();

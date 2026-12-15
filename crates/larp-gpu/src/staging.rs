@@ -72,7 +72,11 @@ impl Usage {
     }
 
     fn expired(&mut self, finished: u64, now: u64) -> bool {
-        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= IDLE_MS
+        self.expired_after(finished, now, if crate::host::low_ram() { 1000 } else { IDLE_MS })
+    }
+
+    fn expired_after(&mut self, finished: u64, now: u64, idle_ms: u64) -> bool {
+        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= idle_ms
     }
 }
 
@@ -250,6 +254,17 @@ pub(crate) struct Made {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ram_trim_waits_for_upload_completion() {
+        let mut u = Usage { waiting: 1, sent_in: 5, idle_since: None };
+        assert!(!u.expired_after(5, 1000, 1000));
+        u.waiting = 0;
+        assert!(!u.expired_after(4, 2000, 1000));
+        assert!(!u.expired_after(5, 3000, 1000));
+        assert!(!u.expired_after(5, 3999, 1000));
+        assert!(u.expired_after(5, 4000, 1000));
+    }
 
     #[test]
     fn a_spare_waits_for_every_piece_and_its_last_submission() {

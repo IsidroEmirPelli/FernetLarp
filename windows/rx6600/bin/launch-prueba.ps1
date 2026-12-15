@@ -6,11 +6,11 @@
 # stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
 # game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
 # each launch).
-param([switch]$Intro, [switch]$SeriesS)
+param([switch]$Intro, [switch]$SeriesS, [switch]$CheckProfile)
 $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
 $here = Split-Path -Parent $bin
-if (Get-Process -Name larp -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $bin 'larp.exe') }) {
+if (!$CheckProfile -and (Get-Process -Name larp -ErrorAction SilentlyContinue)) {
     throw 'Esta partida de LARP sigue abierta.'
 }
 
@@ -22,7 +22,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = '60'; stream_budget = 'default'; fsr_fg_version = 'default' }
+$opt = @{ frame_rate = '30'; stream_budget = '2304'; resolution = '1920x1080'; fsr = 'performance'; generation = 'off'; threads = 'auto'; shadows = 'off'; headroom = 'off'; fsr_fg_version = 'default' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -56,15 +56,64 @@ $env:LARP_PROMPTS = 'auto'
 # Forcing a worker count here also overrides its Radeon driver limit.
 $env:LARP_DEFER_CACHED_COMPUTE = '1'
 $env:LARP_PIPELINE_HOLD_PRIORITY = 'normal'
-$env:LARP_LOG = 'warn,larp_gpu::pipeline::make=info,larp_gpu::pager=info'
-$env:LARP_RT = 'off'
-$env:LARP_D3D12_DRED = '1'
+$env:LARP_LOG = 'warn,larp_gpu::pipeline::make=info,larp_gpu::pager=info,ram_trim=info,empty_list=info'
+$valid = @{
+    resolution = '^(1280x720|1600x900|1920x1080|2560x1440|3840x2160)$'
+    fsr = '^(off|performance|balanced|quality|native)$'
+    generation = '^(off|2x)$'
+    threads = '^(auto|[1-8])$'
+    shadows = '^(on|off)$'
+    headroom = '^(on|off)$'
+}
+foreach ($k in $valid.Keys) {
+    if ($opt[$k] -notmatch $valid[$k]) { throw "Valor incorrecto en options.ini para $k" }
+}
+if ($opt['headroom'] -eq 'on' -and $opt['stream_budget'] -ne '2304') {
+    throw 'El modo adaptativo requiere stream_budget = 2304.'
+}
+$env:LARP_RESOLUTION = $opt['resolution']
+if ($opt['fsr'] -eq 'off') { $env:LARP_UPSCALER = 'off' }
+else {
+    $env:LARP_UPSCALER = 'fsr'
+    $env:LARP_UPSCALER_SCALE = $opt['fsr']
+}
+if ($opt['threads'] -ne 'auto') { $env:LARP_PRELOAD_THREADS = $opt['threads'] }
+if ($opt['generation'] -eq '2x') { $env:LARP_FRAME_GENERATOR = 'fsr' }
+$env:LARP_FRAME_GENERATION = $opt['generation']
+$settings = Join-Path $env:LARP_DATA_DIR '7952987A\settings.ini'
+if (!(Test-Path -LiteralPath $settings)) { throw 'Falta settings.ini. Volve a preparar el perfil.' }
+$raw = [IO.File]::ReadAllText($settings)
+$line = 'rt_dynamic_shadows = ' + $opt['shadows']
+if ($raw -match '(?im)^[ \t]*rt_dynamic_shadows[ \t]*=') {
+    $updated = $raw -replace '(?im)^[ \t]*rt_dynamic_shadows[ \t]*=[^\r\n]*', $line
+} elseif ($raw -match '(?im)^\[untested\][ \t]*\r?$') {
+    $updated = $raw -replace '(?im)^\[untested\][ \t]*\r?$', ("[untested]" + "`n" + $line)
+} else { $updated = $raw + "`n[untested]`n" + $line + "`n" }
+if (!$CheckProfile -and $raw -cne $updated) { [IO.File]::WriteAllText($settings,$updated) }
+$env:LARP_D3D12_DRED = '0'
+$env:LARP_EMPTY_LIST_RETURN = '1'
+$env:LARP_KEEP_DRAWN_PIPELINES = '0'
+$env:LARP_PACK_COPIES = '1'
+$env:LARP_RAM_TRIM = '1'
+$env:LARP_DSTORAGE_STAGING_MB = '24'
+$env:MIMALLOC_EAGER_COMMIT = '0'
+$env:MIMALLOC_PURGE_DELAY = '10'
+$env:MIMALLOC_ARENA_PURGE_MULT = '2'
+$env:MIMALLOC_ABANDONED_PAGE_PURGE = '1'
+$env:LARP_PIPELINE_BLOBS_MEMORY_MB = '64'
+if ($opt['headroom'] -eq 'on') { $env:LARP_STREAM_HEADROOM = '1' }
 $env:LARP_TRAINER = '1'
 if ($opt['fsr_fg_version'] -ne 'default') { $env:LARP_FSR_FG_VERSION = $opt['fsr_fg_version'] }
 # Optional: uncomment to enable MFGUnlocker (DLSS FG on RTX 30-series) or HDR10 output:
 # $env:LARP_MFG_UNLOCKER = '1'
 # $env:LARP_HDR = '1'
 
+if ($CheckProfile) {
+    [pscustomobject]@{ resolution=$env:LARP_RESOLUTION; fps=$env:LARP_FRAME_RATE; fsr=$env:LARP_UPSCALER_SCALE
+        generation=$env:LARP_FRAME_GENERATION; threads=$env:LARP_PRELOAD_THREADS; shadow=$line
+        budget=$opt['stream_budget']; adaptive=$env:LARP_STREAM_HEADROOM }
+    return
+}
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'
@@ -87,7 +136,19 @@ $null = $p.Handle
 $runStart = $p.StartTime
 . (Join-Path $bin 'ram-guard.ps1')
 $lastAvailable = -1L
-$guardResult = Wait-LarpWithRamGuard -Game $p -GuardLog (Join-Path $logs 'ram-guard.log') -LastAvailable ([ref]$lastAvailable)
+while ($true) {
+    $guardResult = Wait-LarpWithRamGuard -Game $p -GuardLog (Join-Path $logs 'ram-guard.log') -LastAvailable ([ref]$lastAvailable)
+    if ($guardResult) { break }
+    $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id) AND Name='larp.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -eq (Join-Path $bin 'larp.exe') -and $_.CommandLine -match '--execute' } |
+        Select-Object -First 1
+    if (!$child) { break }
+    $next = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+    if (!$next -or $next.Path -ne (Join-Path $bin 'larp.exe')) { break }
+    $p = $next
+    $null = $p.Handle
+    $runStart = $p.StartTime
+}
 if ($guardResult) { Write-Host $guardResult }
 Get-Content "$log.err" | Add-Content $log
 Remove-Item -LiteralPath "$log.err"

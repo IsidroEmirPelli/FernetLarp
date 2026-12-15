@@ -276,6 +276,9 @@ pub(crate) fn trim_uploads(finished: u64, now: u64) {
         Err(_) => return,
     };
     if !released.is_empty() {
+        if crate::host::low_ram() {
+            tracing::info!(target: "ram_trim", arenas = released.len(), "released idle upload arenas: heapfeed.rs");
+        }
         tracing::debug!(arenas = released.len(), "fed graphics heap: released idle upload arenas");
     }
 }

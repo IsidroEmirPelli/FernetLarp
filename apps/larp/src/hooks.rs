@@ -144,6 +144,49 @@ pub(crate) fn ui_pool_bytes_for_layout(legacy: (u32, u32), output: (u32, u32)) -
 
 const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
+// Retail frame 45090: both list counts were zero. The empty path reaches
+// the diagnostic at 0x2279daa, followed by a jump to the normal epilogue.
+// Take that epilogue directly only at the zero-count check. A nonempty
+// list with no accepted entries still takes the original diagnostic.
+const LIST_EXIT: usize = 0x2279d41;
+const LIST_CHECK: usize = 0x2279d61;
+const LIST_CODE: &[u8; 11] = b"\x44\x89\xc0\x85\xc0\x74\x2b\x89\xc6\x31\xff";
+
+fn empty_list_code() -> [u8; 11] {
+    let mut code = *LIST_CODE;
+    code[6] = i8::try_from(LIST_EXIT as isize - (LIST_CHECK + 7) as isize).unwrap() as u8;
+    code
+}
+
+pub fn empty_list_return(hash: &str, base: usize) {
+    if hash != RETAIL_BUILD || !larp_core::switch::on("LARP_EMPTY_LIST_RETURN") {
+        return;
+    }
+    // SAFETY: exact retail image mapped before starting title threads.
+    // Verify the exit and the loader verifies the complete check before writing.
+    let exit = b"\xc5\xf8\x28\xb4\x24\x90\x10\x00\x00\xc5\xf8\x28\xbc\x24\xa0\x10\x00\x00\x48\x81\xc4\xb0\x10\x00\x00\x5b\x5f\x5e\xc5\xf8\x77\xc3";
+    if unsafe { std::slice::from_raw_parts((base + LIST_EXIT) as *const u8, exit.len()) } != exit {
+        tracing::warn!("empty list: unexpected exit, keeping original code");
+        return;
+    }
+    // SAFETY: same checked retail mapping, before execution.
+    match unsafe { larp_loader::patch(base + LIST_CHECK, LIST_CODE, &empty_list_code()) } {
+        Ok(()) => tracing::info!(target: "empty_list", "empty list return enabled"),
+        Err(e) => tracing::warn!("empty list: keeping original code: {e}"),
+    }
+}
+
+#[test]
+fn empty_list_only_changes_zero_target() {
+    let code = empty_list_code();
+    assert_eq!(&code[..6], &LIST_CODE[..6]);
+    assert_eq!(&code[7..], &LIST_CODE[7..]);
+    let next = LIST_CHECK + 7;
+    assert_eq!(next.wrapping_add_signed(code[6] as i8 as isize), LIST_EXIT);
+    assert_eq!(next + LIST_CODE[6] as usize, 0x2279d93);
+    assert_eq!(next, 0x2279d68);
+}
+
 /// The settings collection's copy (`0x1D70750`), which every settings store
 /// goes through (the init's apply, the runtime updates, the backups): its
 /// last store of the video block and the `vzeroupper` after it (11 bytes).
