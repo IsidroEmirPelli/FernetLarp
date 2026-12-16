@@ -112,11 +112,11 @@ fn send(
 mod tests {
     use super::*;
     fn sequence(v: &[Info], fast: bool, batch: bool) -> Vec<Vec<(usize, u64)>> {
-        let fallback = || super::super::copy_runs_core(v.len(), |i| (v[i].0, v[i].2, v[i].4));
+        let span = |i: usize| (v[i].0, v[i].2, v[i].4);
         let mut p = if fast {
-            prepare(v.len(), |i| v[i], fallback)
+            prepare(v.len(), |i| v[i], || super::super::plan_copy_runs(v.len(), batch, span))
         } else {
-            Runs::Indexed(fallback())
+            Runs::Indexed(super::super::copy_runs_core(v.len(), span))
         };
         (0..p.len())
             .map(|k| {
@@ -125,6 +125,54 @@ mod tests {
                 ops
             })
             .collect()
+    }
+
+    #[test]
+    fn destination_order_still_respects_sources_overwrites_and_short_runs() {
+        let mixed = [(1, 9, 8, 8, 4, 0), (1, 1, 4, 0, 4, 0), (1, 9, 0, 0, 4, 0)];
+        assert_eq!(sequence(&mixed, true, true), [vec![(1, 4), (2, 4), (0, 4)]]);
+        let mut v = vec![(1, 5, 12, 12, 4, 0), (1, 5, 0, 0, 4, 0), (1, 5, 0, 4, 4, 0)];
+        // Only two survivors must stay in capture order even when batching.
+        assert_eq!(sequence(&v, true, true), [vec![(0, 4), (2, 4)]]);
+        v.extend([(1, 5, 4, 8, 4, 0), (1, 5, 8, 12, 4, 0)]);
+        assert_eq!(sequence(&v, true, true), [vec![(2, 12), (0, 4)]]);
+        for tail in [
+            (1, 6, 0, 16, 16, 0),
+            (1, 5, 8, 0, 6, 0),
+            (2, 5, 0, 4, 0, 1),
+            (2, 5, u64::MAX - 1, 4, 4, 1),
+        ] {
+            v.push(tail);
+            for batch in [true, false] {
+                assert_eq!(sequence(&v, true, batch), sequence(&v, false, batch));
+            }
+            v.pop();
+        }
+    }
+
+    #[test]
+    fn shuffled_uploads_emit_the_same_commands_and_barriers() {
+        let mut seed = 71u64;
+        for count in [3, 16, 192, 1024, 6800, 11000] {
+            for sources in [1, 3, 21] {
+                let mut v = Vec::new();
+                for i in 0..count {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let dst = (seed >> 60) as usize % 5;
+                    let src = (seed >> 45) as usize % sources;
+                    let at = (i * 64) as u64;
+                    v.push((dst, src, at, at, 64, i % 4));
+                    if i % 7 == 0 {
+                        v.push((dst, src, at, at + 64, 64, i % 4));
+                    }
+                    let last = v.len() - 1;
+                    v.swap(last, (seed >> 26) as usize % (last + 1));
+                }
+                for batch in [true, false] {
+                    assert_eq!(sequence(&v, true, batch), sequence(&v, false, batch));
+                }
+            }
+        }
     }
 
     #[test]

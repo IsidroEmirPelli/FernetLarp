@@ -105,6 +105,12 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
+/// Placed depth and render targets inherit the priority of their backing heap.
+pub(crate) fn alias_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| enabled() && flag_on(std::env::var_os("LARP_RESIDENCY_ALIAS_POOL").as_deref()))
+}
+
 /// Classifies a committed texture's `D3D12_RESOURCE_FLAGS` bitmask into a
 /// residency tier, or `None` to leave read-only/streamed textures at WDDM's
 /// default `NORMAL` priority.

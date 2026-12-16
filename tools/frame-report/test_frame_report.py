@@ -9,6 +9,43 @@ import frame_report
 
 
 class FrameTests(unittest.TestCase):
+    def test_batch_samples_belong_to_the_following_window_only(self):
+        def summary(n):
+            return [
+                f"2026-01-01T00:00:{n:02d}Z times between presents over 20 frames: median 41, 95th percentile 60, longest 75",
+                "20 fps, 50 ms/frame, 111 draws/frame; dropped per frame: 0",
+            ]
+
+        def batch(n):
+            return f"combined copy batch per frame: {n}.0 input ranges, CPU gathering 0.100 ms, planning through signal 0.{n}00 ms"
+
+        lines = [batch(9), *summary(5), batch(2), batch(4), *summary(10),
+                 "combined copy batch per frame: incomplete", *summary(15), batch(8)]
+        rows = list(frame_report.windows(lines, frame_report.timestamp("2026-01-01T00:00:10Z")))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["batch_samples"], 2)
+        self.assertEqual(rows[0]["batch_inputs"], 3)
+        self.assertAlmostEqual(rows[0]["batch_send_ms"], 0.3)
+        self.assertNotIn("batch_inputs", rows[1])
+        result = frame_report.summarize(rows)
+        self.assertEqual(result["coverage"]["batch_send_ms"], 1)
+        self.assertEqual(result["batch_gather_ms"], 0.1)
+
+    def test_p99_is_optional_and_compute_is_separate(self):
+        rows = list(frame_report.windows([
+            "2026-01-01T00:00:00Z times between presents over 20 frames: median 41, 95th percentile 60, 99th 94.5, longest 120",
+            "20 fps, 50 ms/frame, 111 draws/frame; dropped per frame: 0",
+            "card's time by what ran, per frame over 20 frames: graphics queue 21 ms in 3 kinds, compute queue 8.1 ms",
+            "2026-01-01T00:00:05Z times between presents over 20 frames: median 44, 95th percentile 58, longest 125",
+            "20 fps, 50 ms/frame, 112 draws/frame; dropped per frame: 0",
+        ]))
+        summary = frame_report.summarize(rows)
+        self.assertEqual(summary["median_window_p99"], 94.5)
+        self.assertEqual(summary["windows_with_p99"], 1)
+        self.assertIsNone(rows[1]["p99"])
+        self.assertEqual(summary["gpu"], 21)
+        self.assertEqual(summary["compute_ms"], 8.1)
+
     def test_weight_time_by_frames_and_keep_missing_zones_unknown(self):
         lines = [
             "2026-01-01T00:00:00Z times between presents over 10 frames: median 90, 95th percentile 120, longest 150",

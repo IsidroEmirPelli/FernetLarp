@@ -15,6 +15,7 @@ HOST = {
 }
 CARD = {
     "gpu": r"graphics queue ([\d.]+) ms",
+    "compute_ms": r"compute queue ([\d.]+) ms",
     "unsent": r"a submission not yet sent ([\d.]+)",
     "queued": r"a submission sent and not begun ([\d.]+)",
     "copy_wait": r"behind a wait for the copy queue ([\d.]+)",
@@ -26,6 +27,11 @@ MEMORY = {
     "shared_used_mb": r"the PC's shared with the card in use ([\d.]+) MB",
     "shared_budget_mb": r"the PC's shared with the card in use [\d.]+ MB of ([\d.]+) MB",
 }
+BATCH = re.compile(
+    r"combined copy batch per frame: (\d+(?:\.\d+)?) input ranges, "
+    r"CPU gathering (\d+(?:\.\d+)?) ms, planning through signal (\d+(?:\.\d+)?) ms"
+)
+BATCH_FIELDS = ("batch_inputs", "batch_gather_ms", "batch_send_ms")
 
 
 def number(line, pattern):
@@ -61,9 +67,17 @@ def log_encoding(path):
 
 def windows(lines, start=None, end=None):
     row = None
+    batch_samples = []
     for lineno, raw in enumerate(lines, 1):
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+        # The one-second CPU counters precede the five-second summary.
+        if "combined copy batch per frame:" in line:
+            match = BATCH.search(line)
+            if match:
+                batch_samples.append(tuple(map(float, match.groups())))
+            continue
         if "times between presents over " in line:
+            samples, batch_samples = batch_samples, []
             if row and row.get("ms"):
                 yield row
             row = None
@@ -82,8 +96,13 @@ def windows(lines, start=None, end=None):
                 frames=int(count),
                 p50=number(line, r"median ([\d.]+)"),
                 p95=number(line, r"95th percentile ([\d.]+)"),
+                p99=number(line, r"99th (?:percentile )?([\d.]+)"),
                 worst=number(line, r"longest ([\d.]+)"),
             )
+            if samples:
+                row["batch_samples"] = len(samples)
+                row.update({key: statistics.mean(values)
+                            for key, values in zip(BATCH_FIELDS, zip(*samples))})
         elif row and "dropped per frame:" in line and "ms" not in row:
             row.update({k: number(line, p) for k, p in HOST.items()})
         elif row and "card's time by what ran" in line:
@@ -119,7 +138,8 @@ def summarize(rows):
         ]
         return round(max(ratios), 2) if ratios else None
 
-    metrics = {k: average(k) for k in (*HOST, *CARD)}
+    metrics = {k: average(k) for k in (*HOST, *CARD, *BATCH_FIELDS)}
+    p99s = [r["p99"] for r in rows if r.get("p99") is not None]
     memory = dict(
         peak_vram_used_mb=peak("vram_used_mb"),
         peak_vram_budget_percent=peak_percent("vram_used_mb", "vram_budget_mb"),
@@ -133,6 +153,8 @@ def summarize(rows):
         frames=sum(r["frames"] for r in rows),
         fps=round(1000 / metrics["ms"], 2),
         median_window_p95=statistics.median(r["p95"] for r in rows),
+        median_window_p99=statistics.median(p99s) if p99s else None,
+        windows_with_p99=len(p99s),
         worst=max(r["worst"] for r in rows),
         **metrics,
         **memory,

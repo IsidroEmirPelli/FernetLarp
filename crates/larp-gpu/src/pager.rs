@@ -130,6 +130,8 @@ static TITLE: OnceLock<Title> = OnceLock::new();
 /// ([`install`], [`lower_budget`]).
 static ASKED: AtomicU64 = AtomicU64::new(0);
 mod headroom;
+mod detail;
+mod retry;
 static BASE_LIMIT: AtomicU64 = AtomicU64::new(0);
 static EXTRA: AtomicU64 = AtomicU64::new(0);
 
@@ -138,10 +140,25 @@ pub(crate) fn sample_headroom(free: Option<u64>) {
     if base == 0 { return; }
     static POLICY: OnceLock<Mutex<headroom::Policy>> = OnceLock::new();
     let mut policy = POLICY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    let extra = policy.sample(free);
-    if EXTRA.swap(extra, Relaxed) != extra {
-        tracing::info!(target: "ram_trim", extra_mib = extra >> 20, free, "streaming headroom changed");
+    let (used, _) = title_use();
+    let extra = policy.sample(free, base, used);
+    let previous = EXTRA.swap(extra, Relaxed);
+    if extra > previous {
+        retry::available();
     }
+    if previous != extra {
+        tracing::info!(target: "ram_trim", extra_mib = extra >> 20, used_mib = used >> 20, free, "streaming headroom changed");
+    }
+}
+
+/// The title chooses a band by distance. Keep the player's ceiling even
+/// while giving the nearest band priority over less detailed requests.
+pub fn texture_band(band: u32) -> u32 {
+    detail::select(band, crate::cardmem::texture_drop())
+}
+
+fn admission_limit(budget: u64, base: u64) -> u64 {
+    if base == 0 { budget } else { budget.min(base + EXTRA.load(Relaxed)) }
 }
 /// Whether a storage read the layer serves, not finished, writes `[at, at +
 /// len)` (`larp_hle` dstorage `destination_in_flight`).
@@ -280,6 +297,7 @@ fn lower_budget() {
     let hard = if adaptive { headroom::ceiling(asked, own) } else { asked };
     EXTRA.store(0, Relaxed);
     BASE_LIMIT.store(if adaptive { asked } else { 0 }, Relaxed);
+    detail::enable(adaptive);
     // SAFETY: the title's pool budget, as above.
     unsafe { (t.budget as *mut u64).write_volatile(hard) };
     if adaptive {
@@ -862,10 +880,13 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     }
     let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
     let base = BASE_LIMIT.load(Relaxed);
-    let limit = if base == 0 { t.budget() } else { t.budget().min(base + EXTRA.load(Relaxed)) };
+    let limit = admission_limit(t.budget(), base);
     if total > limit.saturating_sub(t.used()) {
         t.starve();
         refuse(REFUSED_BUDGET, total);
+        let seen = retry::miss();
+        drop(t);
+        retry::pause(seen);
         return false;
     }
     let mut g = state();
@@ -915,6 +936,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         }
     }
     t.peak();
+    retry::success();
     // SAFETY: as above; the title's map takes its first chunk's address as
     // its base (whatever +24 holds when the map is empty).
     unsafe { map.add(8).cast::<u64>().write_unaligned(map.add(24).cast::<u64>().read_unaligned()) };
@@ -936,6 +958,7 @@ fn slots_for(size: u64) -> u32 {
 /// As [`alloc_map`].
 pub unsafe fn free_map(map: *mut u8) {
     let t = Locked::take();
+    let before = t.used();
     // SAFETY: the map's header, by the contract.
     let (mut virtuals, physicals, kept) =
         unsafe { (usize::from(map.read()), usize::from(map.add(1).read()), map.add(2).cast::<u16>().read_unaligned()) };
@@ -979,6 +1002,12 @@ pub unsafe fn free_map(map: *mut u8) {
         if gpu {
             crate::texevents::unmapped(at, bytes as usize);
         }
+    }
+    let returned = t.used() < before;
+    drop(g);
+    drop(t);
+    if returned {
+        retry::available();
     }
 }
 
@@ -1226,12 +1255,17 @@ pub(crate) fn line(frames: f64) {
     } else {
         None
     };
+    let base = BASE_LIMIT.load(Relaxed);
+    if base != 0 {
+        let (used, budget) = title_use();
+        detail::sample(used, admission_limit(budget, base), refused.budget);
+    }
     if let Some((r, since)) = said {
         let (used, budget) = title_use();
-        let base = BASE_LIMIT.load(Relaxed);
-        let budget = if base == 0 { budget } else { budget.min(base + EXTRA.load(Relaxed)) };
+        let budget = admission_limit(budget, base);
         let from = budget_from(BUDGET_FROM.load(Relaxed));
-        tracing::info!("{}", refusals_line(r, since, used, budget, from));
+        let (waits, timeouts, shortened_bursts) = retry::counts();
+        tracing::info!(waits, timeouts, shortened_bursts, "{}", refusals_line(r, since, used, budget, from));
     }
     // The registry walk and allocator lock below are only for the debug
     // line. Do not stop a title present or streaming worker for a hidden line.

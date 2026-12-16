@@ -40,7 +40,19 @@ Usá las flechas y pulsá **Guardar ajustes**. Los cambios se aplican en el pró
 
 El launcher cierra la sesión si quedan 500 MiB o menos de RAM física. En la PC de referencia se observaron dos apagados de causa desconocida en versiones anteriores. La protección de RAM no previene fallos eléctricos ni del controlador gráfico.
 
-El **margen adaptativo** requiere 2304 MiB de base. Mantiene los objetivos por categoría y permite admitir nuevas cargas en pasos de 128 MiB hasta 2560 MiB. Tras 45 muestras de calentamiento exige 10 muestras consecutivas con al menos 2560 MiB libres para el primer paso y 3584 MiB para el segundo. Reduce el margen debajo de 2560 MiB y lo quita debajo de 1792 MiB. Las páginas que ya se usan se liberan normalmente. No garantiza que desaparezcan los parpadeos.
+El **margen adaptativo** requiere 2304 MiB de base. Mantiene los objetivos por categoría y permite admitir nuevas cargas en pasos de 128 MiB hasta 2560 MiB. Tras 45 muestras de calentamiento exige 10 muestras consecutivas con al menos 2560 MiB libres para el primer paso y 3584 MiB para el segundo. Si quedan menos de 2560 MiB de RAM libre, solo baja de 2560 a 2432 MiB cuando el nuevo límite deja al menos 64 MiB para reemplazos. Con menos de 1792 MiB libres o sin datos de RAM retira el margen de inmediato. Las páginas en uso se liberan normalmente.
+
+En este modo, si quedan menos de 32 MiB en el espacio de streaming, se pide un nivel menos de detalle para texturas lejanas. Si persisten los rechazos con menos de 64 MiB de margen, se aplica también a la distancia intermedia. La banda más cercana conserva el detalle solicitado por el juego y el usuario. Cada diez muestras consecutivas sin rechazos y con 128 MiB libres se recupera un nivel de calidad. Para comparar con el comportamiento fijo, desactivá el margen y reiniciá.
+
+En `logs/play.log.err` durante la partida y `logs/play.log` al salir, `stream detail` muestra las bandas solicitadas de menor a mayor detalle y cuántas se redujeron. `streamed mip events` cuenta solicitudes y cambios de textura por separado. Llegar a `mip0` indica la máxima resolución de esa cadena, sin identificar el objeto visible ni garantizar que el cuadro ya se haya presentado.
+
+## Medir tiempos de cuadro
+
+Ejecutá `target\rx6600\Medir MS.cmd` con el juego cerrado. Usa tus ajustes, guardados, caché y la protección de 500 MiB. Los tiempos de GPU suman trabajo extra. Usá el arranque normal para jugar y compará sesiones de medición en la misma escena.
+
+Para reproducir la prueba de detalle en la RX 6600, configurá 1920 × 1080, 30 FPS, sombras dinámicas activadas, FSR y generación desactivados, tres hilos, streaming de 3072 MiB y margen adaptativo desactivado. Los valores iniciales del launcher siguen siendo los de la tabla. El perfil fijo de 3072 MiB puede dejar menos RAM libre y no usa el ajuste por distancia del modo adaptativo.
+
+Cada medición crea una carpeta en `logs\ms-*`. El [analizador de cuadros](tools/frame-report/README.md) lee `play.log.err` durante la sesión o `play.log` al terminar. `ram-*.csv` registra la RAM disponible y la residente del juego. Durante la medición, `procesos-*.csv` toma una referencia inicial y vuelve a muestrear cuando quedan 2560 MiB o menos. Contiene nombres, identificadores y consumo de memoria de procesos locales. Revisá esos datos antes de compartirlos.
 
 ## Colaborar
 
@@ -51,6 +63,8 @@ cargo test --locked -p larp-gpu --lib
 cargo test --locked -p larp-shader --lib --test shadow_tile_count
 cargo test --locked -p larp --bin larp
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\launcher\test.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test-ram-guard.ps1
+python -m unittest discover -s tools/frame-report
 ```
 
 Para trabajar solo en la interfaz, ejecutá `windows\launcher\build.ps1`. La opción `FernetLarp.exe --preview` genera vistas previas sin iniciar el juego. Los registros se guardan en `target\rx6600\logs`.

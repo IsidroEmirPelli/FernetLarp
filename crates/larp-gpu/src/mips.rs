@@ -694,6 +694,7 @@ pub fn set_levels(handle: u64, first: u32) {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         let before = r.target;
         add(if first < before { GROWN } else { SHRUNK }, 1);
+        DETAIL.request(before, first);
         open_change(&mut m.store, r, first, (first, before.max(first)));
     });
 }
@@ -1437,6 +1438,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             return;
         }
         exchange(handle, r, c.first, shape.clone(), hosted.clone(), Vec::new());
+        DETAIL.exchanged(r.shown.as_ref().map(|s| s.0), c.first, true);
         if let (Some(old_name), Some((_, _, old))) = (r.shown_name, &r.shown) {
             store.release(old_name, old);
         }
@@ -1508,6 +1510,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
         }
     }
     exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
+    DETAIL.exchanged(r.shown.as_ref().map(|s| s.0), c.first, whole);
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
         Some(name) if whole => store.enter(name, r.key, &hosted, hashes.clone()).then_some(name),
@@ -2695,11 +2698,101 @@ pub(crate) fn remade(n: u64) {
     add(SLOTS_REMADE, n);
 }
 
+/// Independent event counts, not paired requests and results. A request
+/// compares against the last target; an exchange against the previous
+/// publication. Exchanges include store hits and may wait for the GPU
+/// submission before becoming visible. Index 1 means title mip 0.
+struct Detail {
+    requests: [AtomicU64; 2],
+    upgrades: [AtomicU64; 2],
+    initial: [AtomicU64; 2],
+    downgrades: AtomicU64,
+    incomplete: AtomicU64,
+}
+
+static DETAIL: Detail = Detail::new();
+
+impl Detail {
+    const fn new() -> Self {
+        Self {
+            requests: [const { AtomicU64::new(0) }; 2],
+            upgrades: [const { AtomicU64::new(0) }; 2],
+            initial: [const { AtomicU64::new(0) }; 2],
+            downgrades: AtomicU64::new(0),
+            incomplete: AtomicU64::new(0),
+        }
+    }
+
+    fn request(&self, target: u32, first: u32) {
+        if first < target {
+            self.requests[usize::from(first == 0)].fetch_add(1, Relaxed);
+        }
+    }
+
+    fn exchanged(&self, previous: Option<u32>, first: u32, whole: bool) {
+        let i = usize::from(first == 0);
+        let counter = match previous {
+            _ if !whole => &self.incomplete,
+            None => &self.initial[i],
+            Some(old) if first < old => &self.upgrades[i],
+            Some(old) if first > old => &self.downgrades,
+            _ => return,
+        };
+        counter.fetch_add(1, Relaxed);
+    }
+
+    // Drain disjoint buckets to keep each mip-0 subset within its total
+    // even across a concurrent event at the interval boundary.
+    fn take(pair: &[AtomicU64; 2]) -> (u64, u64) {
+        let other = pair[0].swap(0, Relaxed);
+        let mip0 = pair[1].swap(0, Relaxed);
+        (other + mip0, mip0)
+    }
+
+    fn line(&self) {
+        static TICKS: AtomicU64 = AtomicU64::new(0);
+        if TICKS.fetch_add(1, Relaxed) % 10 != 9 {
+            return;
+        }
+        let (upgrade_requests, requested_mip0) = Self::take(&self.requests);
+        let (upgrade_exchanges, upgraded_mip0) = Self::take(&self.upgrades);
+        let (initial_exchanges, initial_mip0) = Self::take(&self.initial);
+        let downgrade_exchanges = self.downgrades.swap(0, Relaxed);
+        let incomplete_exchanges = self.incomplete.swap(0, Relaxed);
+        tracing::info!(target: "ram_trim", upgrade_requests, requested_mip0, upgrade_exchanges, upgraded_mip0,
+            initial_exchanges, initial_mip0, downgrade_exchanges, incomplete_exchanges, "streamed mip events");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mip_events_distinguish_requests_initial_exchanges_and_complete_upgrades() {
+    let counts = Detail::new();
+    counts.request(3, 2);
+    counts.request(2, 0);
+    counts.request(0, 0);
+    counts.request(0, 1);
+    assert_eq!(Detail::take(&counts.requests), (2, 1));
+    assert_eq!(Detail::take(&counts.upgrades), (0, 0));
+    counts.exchanged(None, 0, true);
+    counts.exchanged(Some(0), 3, true);
+    counts.exchanged(Some(3), 1, true);
+    counts.exchanged(Some(1), 0, false);
+    counts.exchanged(Some(1), 0, true);
+    counts.exchanged(Some(0), 0, true);
+    assert_eq!(Detail::take(&counts.requests), (0, 0));
+    assert_eq!(Detail::take(&counts.initial), (1, 1));
+    assert_eq!(Detail::take(&counts.upgrades), (2, 1));
+    assert_eq!(counts.downgrades.load(Relaxed), 1);
+    assert_eq!(counts.incomplete.load(Relaxed), 1);
+}
+
 /// The periodic line, beside the allocator's (`crate::host`): in a
 /// diagnostics build the handles' counts per frame; in every build the
 /// premises found wrong since the start, when one of the counts moved since
 /// the line last said them.
 pub(crate) fn line(frames: f64) {
+    DETAIL.line();
     #[cfg(feature = "diagnostics")]
     {
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);

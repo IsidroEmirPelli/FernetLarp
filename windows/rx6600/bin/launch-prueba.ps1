@@ -6,7 +6,7 @@
 # stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
 # game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
 # each launch).
-param([switch]$Intro, [switch]$SeriesS, [switch]$CheckProfile)
+param([switch]$Intro, [switch]$SeriesS, [switch]$CheckProfile, [switch]$MeasureGpu)
 $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
 $here = Split-Path -Parent $bin
@@ -56,7 +56,14 @@ $env:LARP_PROMPTS = 'auto'
 # Forcing a worker count here also overrides its Radeon driver limit.
 $env:LARP_DEFER_CACHED_COMPUTE = '1'
 $env:LARP_PIPELINE_HOLD_PRIORITY = 'normal'
-$env:LARP_LOG = 'warn,larp_gpu::pipeline::make=info,larp_gpu::pager=info,ram_trim=info,empty_list=info'
+$env:LARP_LOG = 'warn,larp_gpu::pipeline::make=info,larp_gpu::pager=info,larp_gpu::barriers=info,ram_trim=info,empty_list=info'
+if ($MeasureGpu) {
+    # Timestamp queries only for the measurement run. Keep the normal queue depth.
+    $env:LARP_CARD_TIMES = '1'
+    $env:LARP_LOG += ',larp_gpu::host=info,larp_gpu::cardzones=info,larp_gpu::framewaits=info'
+    # Report adjacency of heap copies already counted by CARD_TIMES, without extra GPU fences.
+    $env:LARP_LOG += ',larp_gpu::heapfeed=info'
+}
 $valid = @{
     resolution = '^(1280x720|1600x900|1920x1080|2560x1440|3840x2160)$'
     fsr = '^(off|performance|balanced|quality|native)$'
@@ -111,10 +118,12 @@ if ($opt['fsr_fg_version'] -ne 'default') { $env:LARP_FSR_FG_VERSION = $opt['fsr
 if ($CheckProfile) {
     [pscustomobject]@{ resolution=$env:LARP_RESOLUTION; fps=$env:LARP_FRAME_RATE; fsr=$env:LARP_UPSCALER_SCALE
         generation=$env:LARP_FRAME_GENERATION; threads=$env:LARP_PRELOAD_THREADS; shadow=$line
-        budget=$opt['stream_budget']; adaptive=$env:LARP_STREAM_HEADROOM }
+        budget=$opt['stream_budget']; adaptive=$env:LARP_STREAM_HEADROOM
+        cardTimes=$env:LARP_CARD_TIMES; logFilter=$env:LARP_LOG }
     return
 }
 $logs = Join-Path $here 'logs'
+if ($MeasureGpu) { $logs = Join-Path $logs ('ms-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID) }
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
 $log = Join-Path $logs 'play.log'
 & (Join-Path $bin 'guardar-interrupcion.ps1') -Logs $logs
